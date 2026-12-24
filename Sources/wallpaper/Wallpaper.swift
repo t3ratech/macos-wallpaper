@@ -48,7 +48,7 @@ public enum Wallpaper {
 
 	Note: This workaround is only needed on macOS versions prior to macOS 26. On macOS 26+, the database schema may have changed or may not exist, and NSWorkspace.shared.desktopImageURL appears to return proper file paths.
 	*/
-	private static func getFromDirectory(_ url: URL) throws -> URL {
+	private static func getFromDirectory(_ url: URL, for displayID: CGDirectDisplayID) throws -> URL {
 		// On macOS 26+, skip the database workaround as it may not be available
 		// and the underlying bug appears to be fixed
 		if #available(macOS 26, *) {
@@ -58,15 +58,37 @@ public enum Wallpaper {
 		let appSupportDirectory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
 		let dbURL = appSupportDirectory.appendingPathComponent("Dock/desktoppicture.db", isDirectory: false)
 
+		return try getFromDirectory(url, for: displayID, databaseURL: dbURL)
+	}
+
+	/// Looks up the wallpaper image for a single screen from `desktoppicture.db`.
+	///
+	/// The database stores one row per screen, keyed by the display ID. Querying for the
+	/// specific display (rather than always the latest row) fixes the bug where `get` returned
+	/// the same wallpaper for every screen with a directory wallpaper. The `databaseURL` parameter
+	/// is injected so the lookup can be unit-tested without touching the real `desktoppicture.db`.
+	internal static func getFromDirectory(
+		_ url: URL,
+		for displayID: CGDirectDisplayID,
+		databaseURL dbURL: URL
+	) throws -> URL {
 		let table = Table("data")
 		let column = Expression<String>("value")
 		let rowID = Expression<Int64>("rowid")
+		let display = Expression<Int64>("display")
 
 		let db = try Connection(dbURL.path)
-		let maxID = try db.scalar(table.select(rowID.max))!
-		let query = table.select(column).filter(rowID == maxID)
-		let image = try db.pluck(query)!.get(column)
 
+		let query = table.select(column).filter(display == Int64(displayID)).order(rowID.desc)
+		guard
+			let row = try db.pluck(query),
+			!row.get(column).isEmpty
+		else {
+			// Fall back to the directory itself if no row matches this screen.
+			return url
+		}
+
+		let image = row.get(column)
 		return url.appendingPathComponent(image, isDirectory: false)
 	}
 
@@ -74,11 +96,15 @@ public enum Wallpaper {
 	Get the current wallpapers.
 	*/
 	public static func get(screen: Screen = .all) throws -> [URL] {
-		let wallpaperURLs = screen.nsScreens.compactMap { NSWorkspace.shared.desktopImageURL(for: $0) }
-		return wallpaperURLs.map { url in
+		let nsScreens = screen.nsScreens
+		return nsScreens.compactMap { nsScreen in
+			guard let url = NSWorkspace.shared.desktopImageURL(for: nsScreen) else {
+				return nil
+			}
+
 			if url.isDirectory {
 				// Try to get specific image from directory, fall back to directory if it fails (e.g., in sandbox)
-				return (try? getFromDirectory(url)) ?? url
+				return (try? getFromDirectory(url, for: nsScreen.id)) ?? url
 			} else {
 				return url
 			}
