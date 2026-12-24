@@ -58,6 +58,20 @@ public enum Wallpaper {
 		let appSupportDirectory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
 		let dbURL = appSupportDirectory.appendingPathComponent("Dock/desktoppicture.db", isDirectory: false)
 
+		return try getFromDirectory(url, for: displayID, databaseURL: dbURL)
+	}
+
+	/// Looks up the wallpaper image for a single screen from `desktoppicture.db`.
+	///
+	/// The database stores one row per screen, keyed by the display ID. Querying for the
+	/// specific display (rather than always the latest row) fixes the bug where `get` returned
+	/// the same wallpaper for every screen with a directory wallpaper. The `databaseURL` parameter
+	/// is injected so the lookup can be unit-tested without touching the real `desktoppicture.db`.
+	internal static func getFromDirectory(
+		_ url: URL,
+		for displayID: CGDirectDisplayID,
+		databaseURL dbURL: URL
+	) throws -> URL {
 		let table = Table("data")
 		let column = Expression<String>("value")
 		let rowID = Expression<Int64>("rowid")
@@ -65,9 +79,6 @@ public enum Wallpaper {
 
 		let db = try Connection(dbURL.path)
 
-		// The `desktoppicture.db` database stores one row per screen, keyed by the display ID.
-		// Querying for the specific display (rather than always the latest row) fixes the
-		// bug where `get` returned the same wallpaper for every screen with a directory wallpaper.
 		let query = table.select(column).filter(display == Int64(displayID)).order(rowID.desc)
 		guard
 			let row = try db.pluck(query),
